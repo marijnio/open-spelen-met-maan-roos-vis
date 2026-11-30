@@ -1,5 +1,6 @@
 -- Built-in Windows 3.1 style QWERTY on-screen keyboard for touch-friendly name entry.
 
+local Assets = require("src.core.assets")
 local HotzoneManager = require("src.core.hotzone")
 
 local VirtualKeyboard = {}
@@ -37,7 +38,7 @@ local function drawKeyButton(x, y, w, h, isHovered, isPressed, isActive)
   elseif isHovered then
     love.graphics.setColor(0.84, 0.84, 0.84, 1)
   else
-    love.graphics.setColor(0.76, 0.76, 0.76, 1)
+    love.graphics.setColor(192 / 255, 192 / 255, 192 / 255, 1)
   end
   love.graphics.rectangle("fill", x + 1, y + 1, w - 2, h - 2)
 
@@ -82,8 +83,18 @@ local function drawBackspaceIcon(x, y, w, h)
   local cx = x + math.floor(w * 0.5)
   local cy = y + math.floor(h * 0.5)
   love.graphics.setColor(0, 0, 0, 1)
-  love.graphics.polygon("fill", cx - 12, cy, cx - 3, cy - 7, cx - 3, cy + 7)
-  love.graphics.rectangle("fill", cx - 3, cy - 2, 15, 4)
+  love.graphics.setLineWidth(2)
+  love.graphics.line(
+    cx - 15, cy,
+    cx - 6, cy - 9,
+    cx + 14, cy - 9,
+    cx + 14, cy + 9,
+    cx - 6, cy + 9,
+    cx - 15, cy
+  )
+  love.graphics.line(cx - 1, cy - 4, cx + 8, cy + 4)
+  love.graphics.line(cx - 1, cy + 4, cx + 8, cy - 4)
+  love.graphics.setLineWidth(1)
 end
 
 function VirtualKeyboard.new(app, callbacks)
@@ -92,6 +103,7 @@ function VirtualKeyboard.new(app, callbacks)
   self.app = app
   self.onChar = callbacks.onChar
   self.onBackspace = callbacks.onBackspace
+  self.onConfirm = callbacks.onConfirm
   self.hotzones = HotzoneManager.new(app.audio)
   self.shift = true
   self.pressedId = nil
@@ -120,6 +132,10 @@ function VirtualKeyboard:_registerKey(spec)
       elseif spec.kind == "backspace" then
         if self.onBackspace then
           self.onBackspace()
+        end
+      elseif spec.kind == "ok" then
+        if self.onConfirm then
+          self.onConfirm()
         end
       elseif spec.kind == "letter" then
         local ch = self.shift and spec.upper or spec.lower
@@ -237,6 +253,16 @@ function VirtualKeyboard:_buildKeys()
     w = KEY_W,
     h = KEY_H,
   })
+
+  self:_registerKey({
+    id = "vk_ok",
+    kind = "ok",
+    label = "OK",
+    x = 526,
+    y = ROW4_Y,
+    w = 81,
+    h = KEY_H,
+  })
 end
 
 function VirtualKeyboard:setShift(enabled)
@@ -270,7 +296,7 @@ function VirtualKeyboard:draw()
   local hovered = not self.app.isTouchMode and self.hotzones.hoveredId or nil
 
   for _, key in ipairs(self.keys) do
-    local isHovered = (hovered == key.id)
+    local isHovered = (hovered == key.id) and (key.kind ~= "ok")
     local isPressed = (self.pressedId == key.id)
     local isActive = (key.kind == "shift") and self.shift
     drawKeyButton(key.x, key.y, key.w, key.h, isHovered, isPressed, isActive)
@@ -279,6 +305,20 @@ function VirtualKeyboard:draw()
       drawShiftIcon(key.x, key.y, key.w, key.h, self.shift)
     elseif key.kind == "backspace" then
       drawBackspaceIcon(key.x, key.y, key.w, key.h)
+    elseif key.kind == "ok" then
+      local icon = Assets.getImage("ui", "knopok")
+      if icon then
+        local iw, ih = icon:getDimensions()
+        local ix = key.x + math.floor((key.w - iw) * 0.5)
+        local iy = key.y + math.floor((key.h - ih) * 0.5)
+        love.graphics.setColor(1, 1, 1, 1)
+        love.graphics.draw(icon, ix, iy)
+      else
+        love.graphics.setFont(self.labelFont)
+        love.graphics.setColor(0, 0, 0, 1)
+        local textY = key.y + math.floor((key.h - self.labelFont:getHeight()) * 0.5)
+        love.graphics.printf(key.label, key.x, textY, key.w, "center")
+      end
     elseif key.kind == "letter" then
       local text = self.shift and key.upper or key.lower
       love.graphics.setFont(self.keyFont)

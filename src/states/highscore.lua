@@ -20,7 +20,7 @@ local BAD_1P_VO = { "fdbft1a", "fdbft1b", "fdbft1c" }
 local BAD_2P_VO = { "fdbft2a", "fdbft2b", "fdbft2c" }
 
 local ENTRY_BG_COLOR = { 204 / 255, 0, 51 / 255 }
-local ENTRY_OFFSET_X = -32
+local ENTRY_OFFSET_X = 0
 local ENTRY_1P_OFFSET_Y = -56
 local ENTRY_2P_FALLBACK_OFFSET_Y = -65
 
@@ -121,6 +121,9 @@ function HighScoreState.new(app)
     onBackspace = function()
       self:_backspace()
     end,
+    onConfirm = function()
+      self:_confirmEntry()
+    end,
   })
   return self
 end
@@ -173,20 +176,6 @@ function HighScoreState:_enterEntryPhase()
   self.keyboard:reset(true)
   self:_syncAutoShift()
   self.hotzones:clear()
-
-  self.hotzones:add({
-    id = "ok",
-    label = "OK",
-    x = 572,
-    y = 8,
-    w = 60,
-    h = 60,
-    normalImage = { "ui", "okee" },
-    hoverImage = { "ui", "oke2" },
-    onClick = function()
-      self:_confirmEntry()
-    end,
-  })
 end
 
 function HighScoreState:_confirmEntry()
