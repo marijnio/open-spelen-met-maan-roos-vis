@@ -4,6 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+if [[ -x /usr/bin/find ]]; then
+  export PATH="/usr/bin:${PATH}"
+  hash -r
+fi
+
 ASSETS_DIR="${SMRV_ASSETS_DIR:-${REPO_ROOT}/assets}"
 INCLUDE_ASSETS=true
 OUTPUT_PATH="${REPO_ROOT}/build/game.love"
@@ -41,24 +46,46 @@ slugify_name() {
   printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//'
 }
 
+PYTHON_BIN=""
+for py_candidate in python3 python; do
+  if command -v "${py_candidate}" >/dev/null 2>&1 && "${py_candidate}" -c "import sys" >/dev/null 2>&1; then
+    PYTHON_BIN="${py_candidate}"
+    break
+  fi
+done
+
+win_path() {
+  local p="$1"
+  if command -v cygpath >/dev/null 2>&1; then
+    case "$(uname -s)" in
+      MINGW*|MSYS*|CYGWIN*) cygpath -w "${p}"; return ;;
+    esac
+  fi
+  printf '%s' "${p}"
+}
+
+is_imagemagick_convert() {
+  command -v convert >/dev/null 2>&1 && convert --version 2>&1 | grep -qi "ImageMagick"
+}
+
 resize_icon() {
   local src="$1"
   local dst="$2"
   local size="$3"
   mkdir -p "$(dirname "${dst}")"
   if command -v magick >/dev/null 2>&1; then
-    magick "${src}" -resize "${size}x${size}!" "PNG32:${dst}"
-  elif command -v convert >/dev/null 2>&1; then
-    convert "${src}" -resize "${size}x${size}!" "PNG32:${dst}"
-  elif command -v sips >/dev/null 2>&1; then
-    sips -z "${size}" "${size}" "${src}" --out "${dst}" >/dev/null
-  elif command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
-    python3 -c '
+    magick "$(win_path "${src}")" -resize "${size}x${size}!" "PNG32:$(win_path "${dst}")"
+  elif [[ -n "${PYTHON_BIN}" ]] && "${PYTHON_BIN}" -c "import PIL" >/dev/null 2>&1; then
+    "${PYTHON_BIN}" -c '
 import sys
 from PIL import Image
 src, dst, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
 Image.open(src).convert("RGBA").resize((size, size), Image.LANCZOS).save(dst, "PNG")
-' "${src}" "${dst}" "${size}"
+' "$(win_path "${src}")" "$(win_path "${dst}")" "${size}"
+  elif is_imagemagick_convert; then
+    convert "${src}" -resize "${size}x${size}!" "PNG32:${dst}"
+  elif command -v sips >/dev/null 2>&1; then
+    sips -z "${size}" "${size}" "${src}" --out "${dst}" >/dev/null
   else
     echo "Error: Cannot resize icon; install ImageMagick (magick/convert), sips, or Python Pillow." >&2
     exit 1
@@ -70,8 +97,8 @@ resize_adaptive_foreground() {
   local dst="$2"
   local size="$3"
   mkdir -p "$(dirname "${dst}")"
-  if command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
-    python3 -c '
+  if [[ -n "${PYTHON_BIN}" ]] && "${PYTHON_BIN}" -c "import PIL" >/dev/null 2>&1; then
+    "${PYTHON_BIN}" -c '
 import sys
 from PIL import Image
 
@@ -99,11 +126,11 @@ scaled = im.resize((inner, inner), Image.LANCZOS)
 offset = (size - inner) // 2
 canvas.alpha_composite(scaled, (offset, offset))
 canvas.save(dst, "PNG")
-' "${src}" "${dst}" "${size}"
+' "$(win_path "${src}")" "$(win_path "${dst}")" "${size}"
   elif command -v magick >/dev/null 2>&1; then
     local inner=$(( (size * 65 + 50) / 100 ))
-    magick "${src}" -resize "${inner}x${inner}!" -gravity center -background "rgb(39,45,111)" -extent "${size}x${size}" "PNG32:${dst}"
-  elif command -v convert >/dev/null 2>&1; then
+    magick "$(win_path "${src}")" -resize "${inner}x${inner}!" -gravity center -background "rgb(39,45,111)" -extent "${size}x${size}" "PNG32:$(win_path "${dst}")"
+  elif is_imagemagick_convert; then
     local inner=$(( (size * 65 + 50) / 100 ))
     convert "${src}" -resize "${inner}x${inner}!" -gravity center -background "rgb(39,45,111)" -extent "${size}x${size}" "PNG32:${dst}"
   else
@@ -168,8 +195,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if ! command -v zip >/dev/null 2>&1; then
-  echo "Error: 'zip' command not found." >&2
+if ! command -v zip >/dev/null 2>&1 && [[ -z "${PYTHON_BIN}" ]]; then
+  echo "Error: 'zip' command (or Python) not found." >&2
   exit 1
 fi
 
@@ -231,10 +258,26 @@ find "${STAGE_DIR}" -name '.DS_Store' -delete
 find "${STAGE_DIR}" -name '__pycache__' -type d -exec rm -rf {} +
 
 rm -f "${ABS_OUTPUT}"
-(
-  cd "${STAGE_DIR}"
-  zip -r -9 -q "${ABS_OUTPUT}" .
-)
+if command -v zip >/dev/null 2>&1; then
+  (
+    cd "${STAGE_DIR}"
+    zip -r -9 -q "${ABS_OUTPUT}" .
+  )
+else
+  "${PYTHON_BIN}" - "$(win_path "${STAGE_DIR}")" "$(win_path "${ABS_OUTPUT}")" <<'PY'
+import pathlib
+import sys
+import zipfile
+
+stage_dir = pathlib.Path(sys.argv[1])
+out_zip = pathlib.Path(sys.argv[2])
+
+with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    for path in sorted(stage_dir.rglob("*")):
+        if path.is_file():
+            zf.write(path, path.relative_to(stage_dir).as_posix())
+PY
+fi
 
 BUNDLE_SIZE="$(du -h "${ABS_OUTPUT}" | cut -f1)"
 echo "Created ${ABS_OUTPUT} (${BUNDLE_SIZE})"
@@ -261,6 +304,18 @@ if [[ -n "${LOVE_ANDROID_DIR}" ]]; then
   echo "Copied bundle to ${DEST_ASSETS_DIR}/game.love"
 
   if [[ -f "${ICON_PATH}" ]]; then
+    # Remove stale or higher-priority launcher icons (e.g. .webp, -v33 XMLs, or other
+    # flavor overrides like embedNoRecord/main) left behind by previous APK builds.
+    for variant in main embed noRecord embedNoRecord debug embedNoRecordDebug; do
+      variant_res_dir="${LOVE_ANDROID_DIR}/app/src/${variant}/res"
+      if [[ -d "${variant_res_dir}" ]]; then
+        find "${variant_res_dir}" -type f \
+          \( -path '*/drawable*/*' -o -path '*/mipmap*/*' \) \
+          \( -name 'love.*' -o -name 'ic_launcher.*' -o -name 'ic_launcher_round.*' -o -name 'ic_launcher_foreground.*' -o -name 'ic_launcher_background.*' -o -name 'ic_launcher_monochrome.*' \) \
+          -delete
+      fi
+    done
+
     for spec in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
       IFS=':' read -r density legacy_size fg_size <<< "${spec}"
       resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/drawable-${density}/love.png" "${legacy_size}"
@@ -282,8 +337,12 @@ EOF
     echo "Updated launcher icons in ${DEST_RES_DIR}/drawable-*/love.png and ${DEST_RES_DIR}/mipmap-*/ic_launcher* from ${ICON_PATH}"
   fi
 
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "${LOVE_ANDROID_DIR}" "${APP_NAME}" <<'PY'
+  if [[ -n "${PYTHON_BIN}" ]]; then
+    HAS_CUSTOM_ICON=0
+    if [[ -f "${ICON_PATH}" ]]; then
+      HAS_CUSTOM_ICON=1
+    fi
+    "${PYTHON_BIN}" - "$(win_path "${LOVE_ANDROID_DIR}")" "${APP_NAME}" "${HAS_CUSTOM_ICON}" <<'PY'
 import pathlib
 import re
 import sys
@@ -291,14 +350,13 @@ from xml.sax.saxutils import escape
 
 love_dir = pathlib.Path(sys.argv[1])
 app_name = sys.argv[2]
+has_custom_icon = sys.argv[3] == "1"
 
 attr_escaped = escape(app_name, {'"': "&quot;", "'": "&apos;"})
 text_escaped = escape(app_name)
 
-manifest_paths = [
-    love_dir / "app" / "src" / "main" / "AndroidManifest.xml",
-    love_dir / "app" / "src" / "embed" / "AndroidManifest.xml",
-]
+variants = ["main", "embed", "noRecord", "embedNoRecord", "debug", "embedNoRecordDebug"]
+manifest_paths = [love_dir / "app" / "src" / v / "AndroidManifest.xml" for v in variants]
 
 for manifest in manifest_paths:
     if not manifest.is_file():
@@ -306,11 +364,15 @@ for manifest in manifest_paths:
     orig = manifest.read_text(encoding="utf-8")
     updated = orig
 
-    updated = re.sub(
-        r"<application\b[^>]*>",
-        lambda m: re.sub(r'android:label="[^"]*"', f'android:label="{attr_escaped}"', m.group(0)),
-        updated,
-    )
+    def patch_application_tag(match):
+        tag = match.group(0)
+        tag = re.sub(r'android:label="[^"]*"', f'android:label="{attr_escaped}"', tag)
+        if has_custom_icon:
+            tag = re.sub(r'\bandroid:icon="[^"]*"', 'android:icon="@mipmap/ic_launcher"', tag)
+            tag = re.sub(r'\bandroid:roundIcon="[^"]*"', 'android:roundIcon="@mipmap/ic_launcher_round"', tag)
+        return tag
+
+    updated = re.sub(r"<application\b[^>]*>", patch_application_tag, updated)
 
     def patch_activity_tag(match):
         tag = match.group(0)
@@ -338,10 +400,7 @@ for manifest in manifest_paths:
         manifest.write_text(updated, encoding="utf-8")
         print(f"Updated app title ('{app_name}') and sensorLandscape orientation in {manifest}")
 
-strings_paths = [
-    love_dir / "app" / "src" / "main" / "res" / "values" / "strings.xml",
-    love_dir / "app" / "src" / "embed" / "res" / "values" / "strings.xml",
-]
+strings_paths = [love_dir / "app" / "src" / v / "res" / "values" / "strings.xml" for v in variants]
 
 for strings_xml in strings_paths:
     if not strings_xml.is_file():
@@ -376,6 +435,18 @@ PY
       APK_NAME_GLOB="*embed*noRecord*debug*.apk"
     fi
 
+    if [[ -z "${JAVA_HOME:-}" ]] && ! command -v java >/dev/null 2>&1; then
+      if [[ -d "/c/Program Files/Android/Android Studio/jbr" ]]; then
+        export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
+      fi
+    fi
+    if [[ -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" && -n "${LOCALAPPDATA:-}" ]] && command -v cygpath >/dev/null 2>&1; then
+      local_sdk="$(cygpath -u "${LOCALAPPDATA}")/Android/Sdk"
+      if [[ -d "${local_sdk}" ]]; then
+        export ANDROID_HOME="$(win_path "${local_sdk}")"
+      fi
+    fi
+
     echo "Running ./gradlew ${GRADLE_TASK} in ${LOVE_ANDROID_DIR}..."
     (
       cd "${LOVE_ANDROID_DIR}"
@@ -399,8 +470,8 @@ PY
     fi
 
     if [[ -n "${BUILT_APK}" ]]; then
-      if command -v python3 >/dev/null 2>&1; then
-        python3 - "${ABS_OUTPUT}" "${BUILT_APK}" "${DEST_ASSETS_DIR}" <<'PY'
+      if [[ -n "${PYTHON_BIN}" ]]; then
+        "${PYTHON_BIN}" - "$(win_path "${ABS_OUTPUT}")" "$(win_path "${BUILT_APK}")" "$(win_path "${DEST_ASSETS_DIR}")" <<'PY'
 import hashlib
 import pathlib
 import sys

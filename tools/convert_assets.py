@@ -14,6 +14,7 @@ import argparse
 import concurrent.futures
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -154,21 +155,62 @@ def extract_exe_bitmaps(exe_path: Path, out_dir: Path, images_map: dict[str, dic
         bmp_bytes = file_hdr + dib
         name = "knopan" if idx == 0 else "knopok"
         dst = out_dir / "images" / "ui" / f"{name}.png"
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        cmd = ["magick", "-", f"PNG32:{dst}"]
-        subprocess.run(cmd, input=bmp_bytes, check=True)
+        convert_bmp_to_png(bmp_bytes, dst, chroma_magenta=False)
         rel_lua = dst.relative_to(out_dir).as_posix()
         images_map.setdefault("ui", {})[name] = rel_lua
 
 
+def convert_bmp_to_png(src: Path | bytes, dst: Path, chroma_magenta: bool) -> None:
+    """Convert a BMP file or raw BMP bytes to an RGBA PNG using magick, Pillow, or ffmpeg."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    input_bytes = src if isinstance(src, (bytes, bytearray)) else None
+    src_arg = "-" if input_bytes is not None else str(src)
+
+    if shutil.which("magick"):
+        cmd = ["magick", src_arg]
+        if chroma_magenta:
+            cmd.extend(["-alpha", "set", "-transparent", "rgb(255,0,255)"])
+        cmd.append(f"PNG32:{dst}")
+        subprocess.run(cmd, input=input_bytes, check=True)
+        return
+
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        im = Image.open(BytesIO(input_bytes) if input_bytes is not None else src).convert("RGBA")
+        if chroma_magenta:
+            im.putdata([
+                (0, 0, 0, 0) if (r, g, b) == (255, 0, 255) else (r, g, b, a)
+                for (r, g, b, a) in im.getdata()
+            ])
+        im.save(dst, "PNG")
+        return
+    except ImportError:
+        pass
+
+    if shutil.which("ffmpeg"):
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+        if input_bytes is not None:
+            cmd.extend(["-f", "bmp_pipe", "-i", "pipe:0"])
+        else:
+            cmd.extend(["-i", str(src)])
+        if chroma_magenta:
+            cmd.extend(["-vf", "format=rgba,colorkey=0xFF00FF:0.01:0.0"])
+        else:
+            cmd.extend(["-pix_fmt", "rgba"])
+        cmd.append(str(dst))
+        subprocess.run(cmd, input=input_bytes, check=True)
+        return
+
+    raise RuntimeError(
+        "Cannot convert BMP to PNG: install ImageMagick ('magick'), Python Pillow ('PIL'), or 'ffmpeg'."
+    )
+
+
 def convert_bmp_task(task: tuple[Path, Path, bool]) -> tuple[Path, bool]:
     src, dst, chroma_magenta = task
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["magick", str(src)]
-    if chroma_magenta:
-        cmd.extend(["-alpha", "set", "-transparent", "rgb(255,0,255)"])
-    cmd.append(f"PNG32:{dst}")
-    subprocess.run(cmd, check=True)
+    convert_bmp_to_png(src, dst, chroma_magenta)
     return (dst, chroma_magenta)
 
 
