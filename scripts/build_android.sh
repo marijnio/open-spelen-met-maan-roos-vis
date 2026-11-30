@@ -309,8 +309,12 @@ PY
     fi
 
     GRADLE_TASK="assembleDebug"
+    APK_SEARCH_DIR="${LOVE_ANDROID_DIR}/app/build/outputs/apk/debug"
+    APK_NAME_GLOB="*debug*.apk"
     if [[ -d "${LOVE_ANDROID_DIR}/app/src/embed" ]]; then
       GRADLE_TASK="assembleEmbedNoRecordDebug"
+      APK_SEARCH_DIR="${LOVE_ANDROID_DIR}/app/build/outputs/apk/embedNoRecord/debug"
+      APK_NAME_GLOB="*embed*noRecord*debug*.apk"
     fi
 
     echo "Running ./gradlew ${GRADLE_TASK} in ${LOVE_ANDROID_DIR}..."
@@ -319,8 +323,63 @@ PY
       ./gradlew "${GRADLE_TASK}"
     )
 
-    BUILT_APK="$(find "${LOVE_ANDROID_DIR}/app/build/outputs/apk" -type f -name '*.apk' | head -n 1 || true)"
+    BUILT_APK=""
+    if [[ -d "${APK_SEARCH_DIR}" ]]; then
+      while IFS= read -r -d '' candidate; do
+        if [[ -z "${BUILT_APK}" || "${candidate}" -nt "${BUILT_APK}" ]]; then
+          BUILT_APK="${candidate}"
+        fi
+      done < <(find "${APK_SEARCH_DIR}" -maxdepth 1 -type f -name '*.apk' -print0 2>/dev/null)
+    fi
+    if [[ -z "${BUILT_APK}" && -d "${LOVE_ANDROID_DIR}/app/build/outputs/apk" ]]; then
+      while IFS= read -r -d '' candidate; do
+        if [[ -z "${BUILT_APK}" || "${candidate}" -nt "${BUILT_APK}" ]]; then
+          BUILT_APK="${candidate}"
+        fi
+      done < <(find "${LOVE_ANDROID_DIR}/app/build/outputs/apk" -type f -iname "${APK_NAME_GLOB}" -print0 2>/dev/null)
+    fi
+
     if [[ -n "${BUILT_APK}" ]]; then
+      if command -v python3 >/dev/null 2>&1; then
+        python3 - "${ABS_OUTPUT}" "${BUILT_APK}" "${DEST_ASSETS_DIR}" <<'PY'
+import hashlib
+import pathlib
+import sys
+import zipfile
+
+expected_path = pathlib.Path(sys.argv[1])
+apk_path = pathlib.Path(sys.argv[2])
+dest_assets_dir = sys.argv[3]
+
+expected_bytes = expected_path.read_bytes()
+expected_hash = hashlib.sha256(expected_bytes).hexdigest()
+
+with zipfile.ZipFile(apk_path, "r") as zf:
+    if "assets/game.love" not in zf.namelist():
+        print(
+            f"Error: Built APK {apk_path} does not contain assets/game.love.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    actual_bytes = zf.read("assets/game.love")
+
+actual_hash = hashlib.sha256(actual_bytes).hexdigest()
+if actual_hash != expected_hash or len(actual_bytes) != len(expected_bytes):
+    print(
+        f"Error: APK {apk_path} contains a different assets/game.love "
+        f"({len(actual_bytes)} bytes, sha256={actual_hash[:12]}) than {expected_path} "
+        f"({len(expected_bytes)} bytes, sha256={expected_hash[:12]}).",
+        file=sys.stderr,
+    )
+    print(
+        f"Check if another flavor source set (e.g. app/src/embedNoRecord/assets/game.love "
+        f"or app/src/main/assets/game.love) is shadowing {dest_assets_dir}/game.love.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+PY
+      fi
+
       if [[ -n "${APK_NAME}" ]]; then
         APK_FILENAME="$(basename "${APK_NAME}")"
         if [[ "${APK_FILENAME}" != *.apk ]]; then
@@ -334,9 +393,10 @@ PY
         APK_FILENAME="${APK_SLUG}-debug.apk"
       fi
       cp "${BUILT_APK}" "${OUT_DIR}/${APK_FILENAME}"
-      echo "Copied APK to ${OUT_DIR}/${APK_FILENAME}"
+      echo "Copied APK (${BUILT_APK}) to ${OUT_DIR}/${APK_FILENAME}"
     else
-      echo "Warning: Gradle succeeded but no APK was found under app/build/outputs/apk." >&2
+      echo "Warning: Gradle succeeded but no matching APK was found in ${APK_SEARCH_DIR}." >&2
+      exit 1
     fi
   fi
 else
