@@ -65,6 +65,52 @@ Image.open(src).convert("RGBA").resize((size, size), Image.LANCZOS).save(dst, "P
   fi
 }
 
+resize_adaptive_foreground() {
+  local src="$1"
+  local dst="$2"
+  local size="$3"
+  mkdir -p "$(dirname "${dst}")"
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
+    python3 -c '
+import sys
+from PIL import Image
+
+src, dst, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+im = Image.open(src).convert("RGBA")
+w, h = im.size
+
+bg = None
+sample_y = max(0, min(h - 1, h // 10))
+px = im.getpixel((w // 2, sample_y))
+if px[3] >= 250:
+    bg = px
+else:
+    for y in range(h):
+        p = im.getpixel((w // 2, y))
+        if p[3] >= 250:
+            bg = p
+            break
+if bg is None:
+    bg = (39, 45, 111, 255)
+
+canvas = Image.new("RGBA", (size, size), bg)
+inner = max(1, int(round(size * 0.65)))
+scaled = im.resize((inner, inner), Image.LANCZOS)
+offset = (size - inner) // 2
+canvas.alpha_composite(scaled, (offset, offset))
+canvas.save(dst, "PNG")
+' "${src}" "${dst}" "${size}"
+  elif command -v magick >/dev/null 2>&1; then
+    local inner=$(( (size * 65 + 50) / 100 ))
+    magick "${src}" -resize "${inner}x${inner}!" -gravity center -background "rgb(39,45,111)" -extent "${size}x${size}" "PNG32:${dst}"
+  elif command -v convert >/dev/null 2>&1; then
+    local inner=$(( (size * 65 + 50) / 100 ))
+    convert "${src}" -resize "${inner}x${inner}!" -gravity center -background "rgb(39,45,111)" -extent "${size}x${size}" "PNG32:${dst}"
+  else
+    resize_icon "${src}" "${dst}" "${size}"
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --assets-dir)
@@ -215,12 +261,25 @@ if [[ -n "${LOVE_ANDROID_DIR}" ]]; then
   echo "Copied bundle to ${DEST_ASSETS_DIR}/game.love"
 
   if [[ -f "${ICON_PATH}" ]]; then
-    resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/drawable-mdpi/love.png" 48
-    resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/drawable-hdpi/love.png" 72
-    resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/drawable-xhdpi/love.png" 96
-    resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/drawable-xxhdpi/love.png" 144
-    resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/drawable-xxxhdpi/love.png" 192
-    echo "Updated launcher icons in ${DEST_RES_DIR}/drawable-*/love.png from ${ICON_PATH}"
+    for spec in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+      IFS=':' read -r density legacy_size fg_size <<< "${spec}"
+      resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/drawable-${density}/love.png" "${legacy_size}"
+      resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/mipmap-${density}/ic_launcher.png" "${legacy_size}"
+      resize_icon "${ICON_PATH}" "${DEST_RES_DIR}/mipmap-${density}/ic_launcher_round.png" "${legacy_size}"
+      resize_adaptive_foreground "${ICON_PATH}" "${DEST_RES_DIR}/mipmap-${density}/ic_launcher_foreground.png" "${fg_size}"
+    done
+
+    mkdir -p "${DEST_RES_DIR}/mipmap-anydpi-v26"
+    for xml_name in "ic_launcher.xml" "ic_launcher_round.xml"; do
+      cat <<'EOF' > "${DEST_RES_DIR}/mipmap-anydpi-v26/${xml_name}"
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_foreground" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>
+EOF
+    done
+    echo "Updated launcher icons in ${DEST_RES_DIR}/drawable-*/love.png and ${DEST_RES_DIR}/mipmap-*/ic_launcher* from ${ICON_PATH}"
   fi
 
   if command -v python3 >/dev/null 2>&1; then
